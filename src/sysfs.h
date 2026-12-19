@@ -102,7 +102,7 @@ static void sysfs_init_dirs(void) {
     sys_bin_clus       = f32_ensure_dir(f32_root, "bin");
 
     if (sys_system_clus) {
-        char buf[256], b[24];
+        char buf[256];
         s_copy(buf, "OS=SASY\nARCH=x86_64-UEFI\nCPU=", sizeof(buf));
         s_cat(buf, cpu_brand, sizeof(buf)); s_cat(buf, "\n", sizeof(buf));
         sysfs_write_cfg("kernel.cfg", buf);

@@ -6,7 +6,7 @@
 #define SMK_MAX_STR   4096
 #define SMK_MAX_VARS  32
 #define SMK_MAX_SVARS 8
-#define SMK_MAX_BTNS  24
+#define SMK_MAX_BTNS  28
 #define SMK_MAX_INPS  8
 #define SMK_STACK     64
 #define SMK_MAX_APPS  20
@@ -30,7 +30,7 @@ typedef struct { int id, x, y, w, h; uint32_t bg, fg; char lbl[24]; } smk_btn_t;
 typedef struct { int id, x, y, w, h, sv; } smk_inp_t;
 
 typedef struct {
-    int active, running, min, max, drag, resize, mode; /* mode: 0=vm 1=edit 2=paint 3=calc */
+    int active, running, min, max, drag, resize, mode;
     int wx, wy, ww, wh, rx, ry, rw, rh, dox, doy, btn_hov, frame_dirty, frame_blit;
     char title[48], run_name[32];
     smk_ins_t code[SMK_MAX_INS]; uint32_t code_n, pc, cstk[16];
@@ -41,15 +41,11 @@ typedef struct {
     uint64_t sleep_until;
     smk_btn_t btns[SMK_MAX_BTNS]; int btn_n;
     smk_inp_t inps[SMK_MAX_INPS]; int inp_n, focus_inp;
-    /* editor */
     char *ed_buf, ed_file[64], ed_msg[48];
     uint32_t ed_len, ed_pos; int ed_scroll, ed_dirty, ed_need, ed_cvis, ed_cok, ed_cx, ed_cy;
     uint64_t ed_lblink, ed_msgt;
-    /* paint canvas */
     uint32_t *cv_buf, cv_col; int cv_w, cv_h, cv_brush, cv_lx, cv_ly, cv_last, cv_need;
-    /* scientific calculator */
     char calc_expr[64], calc_res[32]; int calc_len, calc_need;
-    /* drag/resize snapshot */
     uint32_t *drag_buf; int drag_cw, drag_ch, bg_x, bg_w;
 } smk_win_t;
 
@@ -60,9 +56,8 @@ static uint64_t smk_rng = 0x9E3779B97F4A7C15ULL;
 
 typedef struct { char name[32]; uint32_t clus, size; int x, w; } smk_app_t;
 static smk_app_t smk_apps[SMK_MAX_APPS];
-static int smk_app_cnt = 0, smk_dock_hov = -1; /* -1 none, <=-2 bg(-(idx+2)), >=0 app idx */
+static int smk_app_cnt = 0, smk_dock_hov = -1;
 
-/* Compiler state */
 typedef struct { char name[20]; int addr; } smk_fn_t;
 typedef struct { char name[20]; } smk_sym_t;
 static smk_ins_t cmp_code[SMK_MAX_INS]; static uint32_t cmp_cn = 0, cmp_sn = 0;
@@ -72,7 +67,6 @@ static smk_fn_t c_fns[16];
 static int c_nsym = 0, c_nssym = 0, c_nfn = 0, c_line = 1;
 static const char *c_err_msg = NULL, *cp = NULL;
 
-/* Pure integer fixed-point scientific math (x1000 for trig/log, no SSE/FPU) */
 static const int16_t sin_lut[91] = {
     0,17,35,52,70,87,105,122,139,156,174,191,208,225,242,259,276,292,309,326,342,358,375,391,407,423,438,454,469,485,500,
     515,530,545,559,574,588,602,616,629,643,656,669,682,695,707,719,731,743,755,766,777,788,799,809,819,829,839,848,857,866,
@@ -85,10 +79,11 @@ static int32_t m_sin(int32_t d) {
 }
 static int32_t m_cos(int32_t d) { return m_sin(d + 90); }
 static int32_t m_tan(int32_t d) { int32_t c = m_cos(d); return c ? (m_sin(d) * 1000) / c : 0; }
-static int32_t m_sqrt(int32_t x) {
-    if (x <= 0) return 0; uint32_t n = (uint32_t)x, r = n, y = (r + 1) >> 1;
-    while (y < r) { r = y; y = (r + n / r) >> 1; } return (int32_t)r;
+static int64_t m_sqrt64(int64_t x) {
+    if (x <= 0) return 0; uint64_t n = (uint64_t)x, r = n, y = (r + 1ULL) >> 1;
+    while (y < r) { r = y; y = (r + n / r) >> 1; } return (int64_t)r;
 }
+static int32_t m_sqrt(int32_t x) { return (int32_t)m_sqrt64((int64_t)x); }
 static int32_t m_log10_x1000(int32_t x) {
     if (x <= 0) return 0; int32_t r = 0;
     while (x >= 10) { x /= 10; r += 1000; }
@@ -98,29 +93,15 @@ static int32_t m_log10_x1000(int32_t x) {
     return r;
 }
 static inline int32_t m_pow(int32_t b, int32_t e) {
-    if (e < 0) return 0; int32_t r = 1;
-    for (int i = 0; i < e && i < 30; i++) r *= b;
-    return r;
+    if (e < 0) return 0; int32_t r = 1; for (int i = 0; i < e && i < 30; i++) r *= b; return r;
 }
 
-/* ---- Geometry & Z-Order Helpers ---- */
 static int wm_any_visible(void) {
     for (int i = 0; i < z_cnt; i++) if (wins[z_ord[i]].active && !wins[z_ord[i]].min) return 1;
     return 0;
 }
-static inline int wm_any_drag(void) {
-    for (int i = 0; i < z_cnt; i++) if (wins[z_ord[i]].active && (wins[z_ord[i]].drag || wins[z_ord[i]].resize)) return 1;
-    return 0;
-}
 static int wm_count_active(void) {
     int n = 0; for (int i = 0; i < MAX_WINS; i++) if (wins[i].active) n++; return n;
-}
-static int wm_top_at(int mx, int my) {
-    for (int i = z_cnt - 1; i >= 0; i--) {
-        int id = z_ord[i]; smk_win_t *w = &wins[id];
-        if (w->active && !w->min && mx >= w->wx && my >= w->wy && mx < w->wx + w->ww && my < w->wy + w->wh) return id;
-    }
-    return -1;
 }
 static int wm_rect_covered(int x, int y, int w, int h) {
     for (int i = 0; i < z_cnt; i++) {
@@ -216,12 +197,9 @@ static void w_draw_frame(int id, int fill_body) {
         gfx_fill_rect(G.back, w->wx, w->wy + smk_tbar_h - 10, w->ww, 10, C_HEADER, 255);
         gfx_fill_rect(G.back, w->wx + 1, w->wy + smk_tbar_h, w->ww - 2, 1, foc ? C_BORDER_A : C_DIM, 110);
         gfx_rounded_border_grad(G.back, w->wx, w->wy, w->ww, w->wh, 11, foc ? C_BORDER_A : C_DIM, foc ? C_BORDER_B : C_DIM, foc ? 225 : 120);
-        /* Crisp bottom-right resize grip */
         int gx = w->wx + w->ww - 4, gy = w->wy + w->wh - 4;
         for (int k = 0; k < 3; k++) {
-            for (int d = 0; d < 3 + k * 3; d++) {
-                gfx_put_alpha(G.back, gx - d, gy - (2 + k * 3 - d), foc ? C_ACCENT : C_DIM, 180);
-            }
+            for (int d = 0; d < 3 + k * 3; d++) gfx_put_alpha(G.back, gx - d, gy - (2 + k * 3 - d), foc ? C_ACCENT : C_DIM, 180);
         }
     }
     gfx_fill_rounded_rect(G.back, w->wx + 12, w->wy + 10, 11, 11, 3, foc ? C_ACCENT : C_DIM, 255);
@@ -264,8 +242,8 @@ static void wm_set_focus(int id) {
 
 static void wm_free_win_bufs(smk_win_t *w) {
     if (w->drag_buf) { kfree(w->drag_buf); w->drag_buf = NULL; }
-    if (w->ed_buf) { kfree(w->ed_buf); w->ed_buf = NULL; }
-    if (w->cv_buf) { kfree(w->cv_buf); w->cv_buf = NULL; }
+    if (w->ed_buf)   { kfree(w->ed_buf);   w->ed_buf = NULL; }
+    if (w->cv_buf)   { kfree(w->cv_buf);   w->cv_buf = NULL; }
 }
 
 static void wm_close(int id) {
@@ -313,7 +291,6 @@ static void wm_alt_tab(void) {
     else { int id = z_ord[cur - 1]; if (wins[id].min) wm_restore(id); else wm_set_focus(id); }
 }
 
-/* ---- Scan ONLY genuine SMK1 binaries (/bin + cwd + /home/sasy) ---- */
 static void smk_scan_cb(const f32_meta_t *m, void *v) {
     (void)v; if (smk_app_cnt >= SMK_MAX_APPS || (m->raw[11] & 0x10)) return;
     uint32_t sz = rd32(m->raw + 28), cl = f32_entry_clus(m->raw); if (sz < 16 || cl < 2) return;
@@ -372,7 +349,6 @@ static int smk_draw_dock(int fy, int rlim) {
     return 1;
 }
 
-/* ---- sasyeditor (mode 1, with Ctrl+C/V) ---- */
 static void ed_save(smk_win_t *w) {
     if (!f32_mounted) { s_copy(w->ed_msg, "No FAT32 disk", 48); w->ed_msgt = sasy_ticks + 120; return; }
     if (sys_is_bin_dir(f32_cwd)) { s_copy(w->ed_msg, "/bin: binaries only", 48); w->ed_msgt = sasy_ticks + 120; return; }
@@ -422,7 +398,7 @@ static void ed_key(int id, uint16_t k) {
     smk_win_t *w = &wins[id];
     if (k == 17) { wm_close(id); return; }
     if (k == 19) { ed_save(w); w->ed_need = 1; return; }
-    if (k == KEY_CTRL_C) { /* copy current line to shared clipboard */
+    if (k == KEY_CTRL_C) {
         uint32_t s = w->ed_pos, e = w->ed_pos;
         while (s > 0 && w->ed_buf[s - 1] != '\n') s--;
         while (e < w->ed_len && w->ed_buf[e] != '\n') e++;
@@ -452,7 +428,6 @@ static void ed_key(int id, uint16_t k) {
     w->ed_cvis = 1; w->ed_need = 1;
 }
 
-/* ---- Native Paint App (mode 2, real 32-bit true-color canvas) ---- */
 static const uint32_t p_cols[7] = { 0x38BDF8, 0xA78BFA, 0x34D399, 0xFBBF24, 0xFB7185, 0xFFFFFF, 0x0B101E };
 static void paint_dot(smk_win_t *w, int px, int py) {
     if (!w->cv_buf) return; int r = w->cv_brush;
@@ -489,37 +464,74 @@ static void paint_draw(int id) {
     w->cv_need = 0;
 }
 
-/* ---- Scientific Calculator App (mode 3, fixed-point x1000) ---- */
 static const char *sc_p; static int sc_err;
-static int64_t m_sqrt64(int64_t x){ if(x<=0) return 0; uint64_t n=(uint64_t)x,r=n,y=(r+1ULL)>>1; while(y<r){r=y;y=(r+n/r)>>1;} return (int64_t)r; }
 static int64_t sc_expr(void);
 static int64_t sc_prim(void) {
-    while(*sc_p==' ') sc_p++;
-    if(*sc_p=='-'){ sc_p++; return -sc_prim(); }
-    if(*sc_p=='('){ sc_p++; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return v; }
-    if(s_starts(sc_p,"pi")){ sc_p+=2; return 3142; }
-    if(s_starts(sc_p,"sin(")){ sc_p+=4; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return m_sin((int32_t)(v/1000)); }
-    if(s_starts(sc_p,"cos(")){ sc_p+=4; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return m_cos((int32_t)(v/1000)); }
-    if(s_starts(sc_p,"tan(")){ sc_p+=4; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return m_tan((int32_t)(v/1000)); }
-    if(s_starts(sc_p,"sqrt(")){ sc_p+=5; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return m_sqrt64(v*1000LL); }
-    if(s_starts(sc_p,"log(")){ sc_p+=4; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return m_log10_x1000((int32_t)(v/1000)); }
-    if(s_starts(sc_p,"abs(")){ sc_p+=4; int64_t v=sc_expr(); if(*sc_p==')') sc_p++; return v<0?-v:v; }
-    if(*sc_p<'0'||*sc_p>'9'){ sc_err=1; return 0; }
-    int64_t ip=0,fp=0,fd=100; while(*sc_p>='0'&&*sc_p<='9') ip=ip*10+(*sc_p++-'0');
-    if(*sc_p=='.'){ sc_p++; while(*sc_p>='0'&&*sc_p<='9'){ if(fd>=1){ fp+=(*sc_p-'0')*fd; fd/=10; } sc_p++; } }
-    return ip*1000LL+fp;
+    while (*sc_p == ' ') sc_p++;
+    if (*sc_p == '-') { sc_p++; return -sc_prim(); }
+    if (*sc_p == '(') { sc_p++; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return v; }
+    if (s_starts(sc_p, "pi")) { sc_p += 2; return 3142; }
+    if (s_starts(sc_p, "sin(")) { sc_p += 4; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return m_sin((int32_t)(v / 1000)); }
+    if (s_starts(sc_p, "cos(")) { sc_p += 4; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return m_cos((int32_t)(v / 1000)); }
+    if (s_starts(sc_p, "tan(")) { sc_p += 4; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return m_tan((int32_t)(v / 1000)); }
+    if (s_starts(sc_p, "sqrt(")){ sc_p += 5; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return m_sqrt64(v * 1000LL); }
+    if (s_starts(sc_p, "log(")) { sc_p += 4; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return m_log10_x1000((int32_t)(v / 1000)); }
+    if (s_starts(sc_p, "abs(")) { sc_p += 4; int64_t v = sc_expr(); if (*sc_p == ')') sc_p++; return v < 0 ? -v : v; }
+    if (*sc_p < '0' || *sc_p > '9') { sc_err = 1; return 0; }
+    int64_t ip = 0, fp = 0, fd = 100;
+    while (*sc_p >= '0' && *sc_p <= '9') ip = ip * 10 + (*sc_p++ - '0');
+    if (*sc_p == '.') {
+        sc_p++;
+        while (*sc_p >= '0' && *sc_p <= '9') { if (fd >= 1) { fp += (*sc_p - '0') * fd; fd /= 10; } sc_p++; }
+    }
+    return ip * 1000LL + fp;
 }
-static int64_t sc_pow(void){ int64_t v=sc_prim(); while(*sc_p=='^'){ sc_p++; int64_t e=sc_prim()/1000,r=1000; if(e<0){v=0;continue;} for(int64_t i=0;i<e&&i<12;i++) r=(r*v)/1000; v=r; } return v; }
-static int64_t sc_mul(void){ int64_t v=sc_pow(); for(;;){ char o=*sc_p; if(o=='*'||o=='/'||o=='%'){ sc_p++; int64_t r=sc_pow(); if((o=='/'||o=='%')&&!r){sc_err=1;return 0;} v=o=='*'?(v*r)/1000:o=='/'?(v*1000)/r:(v%r); } else break; } return v; }
-static int64_t sc_expr(void){ int64_t v=sc_mul(); for(;;){ char o=*sc_p; if(o=='+'){ sc_p++; v+=sc_mul(); } else if(o=='-'){ sc_p++; v-=sc_mul(); } else break; } return v; }
-static void calc_eval(smk_win_t *w){
-    sc_p=w->calc_expr; sc_err=0; int64_t v=sc_expr();
-    if(sc_err) s_copy(w->calc_res,"ERR",32);
+static int64_t sc_pow(void) {
+    int64_t v = sc_prim();
+    while (*sc_p == '^') {
+        sc_p++; int64_t e = sc_prim() / 1000, r = 1000;
+        if (e < 0) { v = 0; continue; }
+        for (int64_t i = 0; i < e && i < 12; i++) r = (r * v) / 1000;
+        v = r;
+    }
+    return v;
+}
+static int64_t sc_mul(void) {
+    int64_t v = sc_pow();
+    for (;;) {
+        char o = *sc_p;
+        if (o == '*' || o == '/' || o == '%') {
+            sc_p++; int64_t r = sc_pow();
+            if ((o == '/' || o == '%') && !r) { sc_err = 1; return 0; }
+            v = (o == '*') ? (v * r) / 1000 : (o == '/') ? (v * 1000) / r : (v % r);
+        } else break;
+    }
+    return v;
+}
+static int64_t sc_expr(void) {
+    int64_t v = sc_mul();
+    for (;;) {
+        char o = *sc_p;
+        if (o == '+') { sc_p++; v += sc_mul(); }
+        else if (o == '-') { sc_p++; v -= sc_mul(); }
+        else break;
+    }
+    return v;
+}
+static void calc_eval(smk_win_t *w) {
+    sc_p = w->calc_expr; sc_err = 0; int64_t v = sc_expr();
+    if (sc_err) s_copy(w->calc_res, "ERR", 32);
     else {
-        w->calc_res[0]=0; if(v<0){ s_copy(w->calc_res,"-",32); v=-v; }
-        char nb[24]; u64_str((uint64_t)(v/1000),nb); s_cat(w->calc_res,nb,32);
-        int64_t fp=v%1000; if(fp>0){ char fb[4]={(char)('0'+fp/100),(char)('0'+(fp/10)%10),(char)('0'+fp%10),0}; int l=2; while(l>=0&&fb[l]=='0') fb[l--]=0; s_cat(w->calc_res,".",32); s_cat(w->calc_res,fb,32); }
-    } w->calc_need=1;
+        w->calc_res[0] = 0; if (v < 0) { s_copy(w->calc_res, "-", 32); v = -v; }
+        char nb[24]; u64_str((uint64_t)(v / 1000), nb); s_cat(w->calc_res, nb, 32);
+        int64_t fp = v % 1000;
+        if (fp > 0) {
+            char fb[4] = { (char)('0' + fp / 100), (char)('0' + (fp / 10) % 10), (char)('0' + fp % 10), 0 };
+            int l = 2; while (l >= 0 && fb[l] == '0') fb[l--] = 0;
+            s_cat(w->calc_res, ".", 32); s_cat(w->calc_res, fb, 32);
+        }
+    }
+    w->calc_need = 1;
 }
 static const char *calc_keys[28] = {
     "sin(","cos(","tan(","sqrt(",
@@ -562,9 +574,6 @@ static void w_redraw_mode(int id) {
     else if (wins[id].mode == 3) calc_draw(id);
 }
 
-/* ---- SASYMAKER Compiler (line-numbered errors, functions, arrays, math) ---- */
-static int c_add_s(const char *s) { int o = (int)cmp_sn; while (*s && cmp_sn + 1 < SMK_MAX_STR) cmp_strs[cmp_sn++] = *s++; cmp_strs[cmp_sn++] = 0; return o; }
-static int c_em(uint8_t op, uint8_t aux, int32_t arg) { if (cmp_cn >= SMK_MAX_INS) return -1; int i = (int)cmp_cn++; cmp_code[i] = (smk_ins_t){op, aux, arg}; return i; }
 static int c_sys_id(const char *id) {
     if(s_eq(id,"mx")) return 0; if(s_eq(id,"my")) return 1; if(s_eq(id,"mdown")) return 2;
     if(s_eq(id,"clicked")) return 3; if(s_eq(id,"key")) return 4; if(s_eq(id,"win_w")) return 5;
@@ -573,6 +582,8 @@ static int c_sys_id(const char *id) {
     if(s_eq(id,"heap_t")) return 12; if(s_eq(id,"disk_f")) return 13; if(s_eq(id,"disk_t")) return 14;
     if(s_eq(id,"wins")) return 15; return -1;
 }
+static int c_add_s(const char *s) { int o = (int)cmp_sn; while (*s && cmp_sn + 1 < SMK_MAX_STR) cmp_strs[cmp_sn++] = *s++; cmp_strs[cmp_sn++] = 0; return o; }
+static int c_em(uint8_t op, uint8_t aux, int32_t arg) { if (cmp_cn >= SMK_MAX_INS) return -1; int i = (int)cmp_cn++; cmp_code[i] = (smk_ins_t){op, aux, arg}; return i; }
 static int c_sym(const char *n) { for (int i = 0; i < c_nsym; i++) if (s_eq(c_syms[i].name, n)) return i; if (c_nsym >= SMK_MAX_VARS) return 0; s_copy(c_syms[c_nsym].name, n, 20); return c_nsym++; }
 static int c_ssym(const char *n) { for (int i = 0; i < c_nssym; i++) if (s_eq(c_ssyms[i].name, n)) return i; if (c_nssym >= SMK_MAX_SVARS) return 0; s_copy(c_ssyms[c_nssym].name, n, 20); return c_nssym++; }
 static void c_sp(void) { while (*cp == ' ' || *cp == '\t' || *cp == '\r') cp++; }
@@ -665,8 +676,11 @@ static int smaker_compile(const char *src, char *err, int em) {
         else if (s_eq(kw, "text")) {
             c_expr(); c_expr(); c_sp();
             if (*cp == '"') { if (!c_str(s1, 128)) { c_fmt_err(err, em, "Unclosed '\"'"); return 0; } c_expr(); c_expr(); c_em(OP_TEXT, 0, c_add_s(s1)); }
-            else if (c_id(s2, 24)) { c_expr(); c_expr(); int sid = c_sys_id(s2); if (sid >= 0) c_em(OP_TEXTV, 2, sid); else { int is_s = -1; for (int i = 0; i < c_nssym; i++) if (s_eq(c_ssyms[i].name, s2)) is_s = i; c_em(OP_TEXTV, is_s >= 0 ? 1 : 0, is_s >= 0 ? is_s : c_sym(s2)); } }
-            else { c_fmt_err(err, em, "text arg error"); return 0; }
+            else if (c_id(s2, 24)) {
+                c_expr(); c_expr(); int sid = c_sys_id(s2);
+                if (sid >= 0) c_em(OP_TEXTV, 2, sid);
+                else { int is_s = -1; for (int i = 0; i < c_nssym; i++) if (s_eq(c_ssyms[i].name, s2)) is_s = i; c_em(OP_TEXTV, is_s >= 0 ? 1 : 0, is_s >= 0 ? is_s : c_sym(s2)); }
+            } else { c_fmt_err(err, em, "text arg error"); return 0; }
         } else if (s_eq(kw, "button")) {
             for (int i = 0; i < 5; i++) c_expr();
             if (!c_str(s1, 24)) { c_fmt_err(err, em, "Need \"label\""); return 0; }
@@ -765,6 +779,7 @@ static int32_t smk_get_sys_val(const smk_win_t *w, int aux, int cw, int ch) {
     if(aux==14) return f32_mounted?(int32_t)(((uint64_t)f32_totclus*f32_spc*512ULL)>>20):0;
     if(aux==15) return wm_count_active(); return 0;
 }
+
 static void smk_tick_win(int id) {
     smk_win_t *w = &wins[id]; if (!w->active || !w->running || w->min || w->drag || w->resize) return;
     if (w->mode == 1) {
@@ -814,16 +829,8 @@ static void smk_tick_win(int id) {
             case OP_RAND: if (w->sp >= 1) { int32_t m=w->stk[--w->sp]; smk_rng=smk_rng*6364136223846793005ULL+1; w->stk[w->sp++]=m>0?(int32_t)((smk_rng>>32)%(uint32_t)m):0; } break;
             case OP_MATH: if (w->sp >= 1) { int32_t x=w->stk[--w->sp]; w->stk[w->sp++]=ins.aux==0?m_sin(x):ins.aux==1?m_cos(x):ins.aux==2?m_tan(x):ins.aux==3?m_sqrt(x):ins.aux==4?(x<0?-x:x):m_log10_x1000(x); } break;
             case OP_SYS: {
-                size_t ht=0,hu=0,hf=0; kheap_stats(&ht,&hu,&hf,NULL);
-                int32_t v=0;
-                if(ins.aux==0)v=w->mx; else if(ins.aux==1)v=w->my; else if(ins.aux==2)v=w->mdown; else if(ins.aux==3)v=w->clicked;
-                else if(ins.aux==4)v=w->last_key; else if(ins.aux==5)v=cw; else if(ins.aux==6)v=ch; else if(ins.aux==7)v=(int32_t)sasy_ticks;
-                else if(ins.aux==8)v=(int32_t)pit_uptime_seconds(); else if(ins.aux==9)v=(int32_t)sys_usable_mb;
-                else if(ins.aux==10)v=(int32_t)sys_ram_mb; else if(ins.aux==11)v=(int32_t)(hf/1024); else if(ins.aux==12)v=(int32_t)(ht/1024);
-                else if(ins.aux==13)v=f32_mounted?(int32_t)(((uint64_t)f32_free_clusters()*f32_spc*512ULL)>>20):0;
-                else if(ins.aux==14)v=f32_mounted?(int32_t)(((uint64_t)f32_totclus*f32_spc*512ULL)>>20):0;
-                else if(ins.aux==15)v=wm_count_active();
-                if(w->sp<SMK_STACK) w->stk[w->sp++]=v; break;
+                int32_t v = smk_get_sys_val(w, ins.aux, cw, ch);
+                if (w->sp < SMK_STACK) w->stk[w->sp++] = v; break;
             }
             case OP_WIN: {
                 int32_t h=w->stk[--w->sp], wd=w->stk[--w->sp];
@@ -838,7 +845,13 @@ static void smk_tick_win(int id) {
             case OP_LINE: { uint32_t c=(uint32_t)w->stk[--w->sp]; int y1=w->stk[--w->sp],x1=w->stk[--w->sp],y0=w->stk[--w->sp],x0=w->stk[--w->sp]; w_line(w,cx+x0,cy+y0,cx+x1,cy+y1,c); break; }
             case OP_CIRCLE:{ uint32_t c=(uint32_t)w->stk[--w->sp]; int r=w->stk[--w->sp],y=w->stk[--w->sp],x=w->stk[--w->sp]; w_circle(w,cx+x,cy+y,r,c); break; }
             case OP_TEXT: { int sc=w->stk[--w->sp]; uint32_t c=(uint32_t)w->stk[--w->sp]; int y=w->stk[--w->sp],x=w->stk[--w->sp]; w_text(w,cx+x,cy+y,w->strs+ins.arg,c,sc); break; }
-            case OP_TEXTV:{ int sc=w->stk[--w->sp]; uint32_t c=(uint32_t)w->stk[--w->sp]; int y=w->stk[--w->sp],x=w->stk[--w->sp]; char b[24]; if(ins.aux==1) w_text(w,cx+x,cy+y,w->svars[ins.arg&7],c,sc); else if(ins.aux==2){ u64_str((uint64_t)smk_get_sys_val(w,ins.arg,cw,ch),b); w_text(w,cx+x,cy+y,b,c,sc); } else { u64_str((uint64_t)w->vars[ins.arg&31],b); w_text(w,cx+x,cy+y,b,c,sc); } break; }
+            case OP_TEXTV:{
+                int sc=w->stk[--w->sp]; uint32_t c=(uint32_t)w->stk[--w->sp]; int y=w->stk[--w->sp],x=w->stk[--w->sp]; char b[24];
+                if(ins.aux==1) w_text(w,cx+x,cy+y,w->svars[ins.arg&7],c,sc);
+                else if(ins.aux==2){ u64_str((uint64_t)smk_get_sys_val(w,ins.arg,cw,ch),b); w_text(w,cx+x,cy+y,b,c,sc); }
+                else { u64_str((uint64_t)w->vars[ins.arg&31],b); w_text(w,cx+x,cy+y,b,c,sc); }
+                break;
+            }
             case OP_BTN:  { uint32_t fg=(uint32_t)w->stk[--w->sp],bg=(uint32_t)w->stk[--w->sp]; int h=w->stk[--w->sp],wd=w->stk[--w->sp],y=w->stk[--w->sp],x=w->stk[--w->sp],bid=w->stk[--w->sp];
                 if(w->btn_n<SMK_MAX_BTNS){ smk_btn_t *b=&w->btns[w->btn_n++]; b->id=bid; b->x=x; b->y=y; b->w=wd; b->h=h; s_copy(b->lbl,w->strs+ins.arg,24); int hv=(w->mx>=x&&w->my>=y&&w->mx<x+wd&&w->my<y+h); w_rrect(w,cx+x,cy+y,wd,h,7,hv?lerp_rgb(bg,0xFFFFFF,45):bg); w_text(w,cx+x+12,cy+y+(h-14)/2,b->lbl,fg,2); } break; }
             case OP_INP:  { int h=w->stk[--w->sp],wd=w->stk[--w->sp],y=w->stk[--w->sp],x=w->stk[--w->sp],bid=w->stk[--w->sp],sv=ins.aux&7;
@@ -862,13 +875,12 @@ static void smk_tick_win(int id) {
 }
 
 static void smk_tick_all(void) {
-    /* Tick bottom-to-top, only redrawing visible windows */
     for (int i = 0; i < z_cnt; i++) smk_tick_win(z_ord[i]);
 }
 
 static int smk_dock_mouse(int mx, int my, int press) {
-    int fy = wy + wh - ftr_h;
-    if (my < fy || my >= wy + wh) { if (smk_dock_hov != -1) { smk_dock_hov = -1; draw_footer(1); } return 0; }
+    int fy = wh - ftr_h;
+    if (my < fy || my >= wh) { if (smk_dock_hov != -1) { smk_dock_hov = -1; draw_footer(1); } return 0; }
     int nh = -1;
     for (int i = 0; i < MAX_WINS; i++) if (wins[i].active && wins[i].bg_w > 0 && mx >= wins[i].bg_x && mx < wins[i].bg_x + wins[i].bg_w) { nh = -(i + 2); break; }
     if (nh == -1) for (int i = 0; i < smk_app_cnt; i++) if (smk_apps[i].w > 0 && mx >= smk_apps[i].x && mx < smk_apps[i].x + smk_apps[i].w) { nh = i; break; }
@@ -889,7 +901,6 @@ static int smk_dock_mouse(int mx, int my, int press) {
 }
 
 static int wm_mouse_dispatch(int mx, int my, int ld, int press, int rel, int dz) {
-    /* Active drag/resize stays locked until release */
     for (int i = 0; i < z_cnt; i++) {
         int id = z_ord[i]; smk_win_t *w = &wins[id];
         if (!w->active || (!w->drag && !w->resize)) continue;
@@ -921,18 +932,25 @@ static int wm_mouse_dispatch(int mx, int my, int ld, int press, int rel, int dz)
         gfx_cursor_update(mx, my, CURSOR_ARROW); return 1;
     }
 
-    int hit = wm_top_at(mx, my);
+    int hit = -1;
+    for (int i = z_cnt - 1; i >= 0; i--) {
+        int id = z_ord[i]; smk_win_t *w = &wins[id];
+        if (w->active && !w->min && mx >= w->wx && my >= w->wy && mx < w->wx + w->ww && my < w->wy + w->wh) {
+            hit = id; break;
+        }
+    }
+
     if (hit < 0) {
         for (int i = 0; i < MAX_WINS; i++) if (wins[i].active) {
             wins[i].mdown = 0;
             if (wins[i].btn_hov) { wins[i].btn_hov = 0; if (!wins[i].min) w_draw_tbtns(&wins[i], 1); }
         }
-        if (press && my >= hdr_h && my < wy + wh - ftr_h) wm_set_focus(-1);
+        if (press && my >= hdr_h && my < wh - ftr_h) wm_set_focus(-1);
         return 0;
     }
 
     smk_win_t *w = &wins[hit];
-    if (press) wm_set_focus(hit);
+    if (press && focused_win != hit) wm_set_focus(hit);
 
     int mn, mx_b, cl, by; wm_btn_rects(w, &mn, &mx_b, &cl, &by);
     int oh = w->btn_hov;
@@ -942,7 +960,6 @@ static int wm_mouse_dispatch(int mx, int my, int ld, int press, int rel, int dz)
     if (press && w->btn_hov == 2) { wm_toggle_max(hit); return 1; }
     if (press && w->btn_hov == 1) { wm_min(hit); return 1; }
 
-    /* Bottom-right corner resize hit-test */
     int over_rsz = (!w->max && mx >= w->wx + w->ww - 16 && my >= w->wy + w->wh - 16);
     if (press && over_rsz) { w->resize = 1; return 1; }
     if (press && !w->max && my < w->wy + smk_tbar_h) { w->drag = 1; w->dox = mx - w->wx; w->doy = my - w->wy; return 1; }
@@ -988,7 +1005,9 @@ static int wm_mouse_dispatch(int mx, int my, int ld, int press, int rel, int dz)
         w->focus_inp = -1;
         for (int i = 0; i < w->inp_n; i++) { smk_inp_t *ip = &w->inps[i]; if (w->mx >= ip->x && w->my >= ip->y && w->mx < ip->x + ip->w && w->my < ip->y + ip->h) w->focus_inp = ip->sv; }
     }
-    gfx_cursor_update(mx, my, (over_rsz || w->btn_hov) ? CURSOR_HAND : (w->mode == 1 && my >= cy + 32 ? CURSOR_IBEAM : CURSOR_ARROW));
+
+    int shape = (over_rsz || w->btn_hov) ? CURSOR_HAND : (w->mode == 1 && my >= cy + 32 ? CURSOR_IBEAM : CURSOR_ARROW);
+    gfx_cursor_update(mx, my, shape);
     return 1;
 }
 
@@ -1043,7 +1062,7 @@ static int cmd_smk_run(const char *name) {
 }
 
 static void apps_compile_seed(const char *name, const char *src) {
-    if (!sys_bin_clus) return;
+    if (!sys_bin_clus || f32_find(sys_bin_clus, name, NULL)) return;
     char err[64]; if (!smaker_compile(src, err, 64)) return;
     smk_hdr_t h = { {'S','M','K','1'}, 1, 0, cmp_cn * (uint32_t)sizeof(smk_ins_t), cmp_sn };
     uint32_t tot = (uint32_t)sizeof(h) + h.code_len + h.str_len;
