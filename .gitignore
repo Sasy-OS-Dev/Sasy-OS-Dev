@@ -1,0 +1,6 @@
+build/
+esp/
+*.img
+*.efi
+*.map
+.DS_Store
