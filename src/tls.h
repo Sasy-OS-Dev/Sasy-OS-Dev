@@ -122,7 +122,7 @@ static int sasy_tcp_recv(sasy_tcp_t *t, unsigned char *buf, size_t max_len, uint
     if (t->closed) return -1;
     uint8_t rx[1600]; uint64_t end = timer_ms() + timeout_ms; uint16_t k;
     while (timer_ms() < end) {
-        if (kbd_pop(&k) && k == KEY_CTRL_C) { t->closed = 1; return -1; }
+        xhci_poll(); xhci_poll(); if (kbd_pop(&k) && k == KEY_CTRL_C) { t->closed = 1; return -1; }
         int n = e1k_recv(rx, sizeof(rx));
         if (n >= 42 && rx[12] == 8 && rx[13] == 6) { net_handle_arp(rx, n); continue; }
         if (n >= 54 && rx[12] == 8 && rx[13] == 0 && rx[23] == 6) {

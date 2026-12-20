@@ -19,7 +19,7 @@ enum {
     OP_WIN, OP_CLR, OP_RECT, OP_RRECT, OP_BORDER, OP_LINE, OP_CIRCLE,
     OP_TEXT, OP_TEXTV, OP_BTN, OP_INP, OP_EDITOR, OP_CANVAS, OP_SCICALC,
     OP_FRAME, OP_SLEEP, OP_EXIT, OP_SSET, OP_FS_R, OP_FS_W, OP_HTTP,
-    OP_RAND, OP_MATH, OP_SYS
+    OP_RAND, OP_MATH, OP_SYS, OP_FILEMGR
 };
 
 typedef struct __attribute__((packed)) {
@@ -208,6 +208,20 @@ static void w_draw_frame(int id, int fill_body) {
     w->frame_dirty = 0; w->frame_blit = 1;
 }
 
+static int fm_need;
+static void fm_open(int id);
+static void fm_draw(int id);
+static int fm_mouse(int id, int mx, int my, int press, int dz);
+static void fm_key(int id, uint16_t k);
+static int fm_need, wb_need;
+static void fm_open(int id);
+static void fm_draw(int id);
+static int fm_mouse(int id, int mx, int my, int press, int dz);
+static void fm_key(int id, uint16_t k);
+static void web_draw(int id);
+static int web_mouse(int id, int mx, int my, int press, int dz);
+static void web_key(int id, uint16_t k);
+static void web_free(void);
 static void w_redraw_mode(int id);
 static void wm_composite_rect(int ox, int oy, int ow, int oh) {
     gfx_restore_rect(ox, oy, ow, oh);
@@ -243,6 +257,7 @@ static void wm_set_focus(int id) {
 static void wm_free_win_bufs(smk_win_t *w) {
     if (w->drag_buf) { kfree(w->drag_buf); w->drag_buf = NULL; }
     if (w->ed_buf)   { kfree(w->ed_buf);   w->ed_buf = NULL; }
+    if (w->mode == 6) web_free();
     if (w->cv_buf)   { kfree(w->cv_buf);   w->cv_buf = NULL; }
 }
 
@@ -453,8 +468,10 @@ static void paint_draw(int id) {
     if (!w->cv_buf) {
         w->cv_w = 1024; w->cv_h = 600; w->cv_col = 0x38BDF8; w->cv_brush = 4;
         w->cv_buf = (uint32_t *)kmalloc((size_t)w->cv_w * (size_t)w->cv_h * 4);
-        if (w->cv_buf) for (int i = 0; i < w->cv_w * w->cv_h; i++) w->cv_buf[i] = 0x0B101E;
+        if (w->mode == 6) web_free();
+    if (w->cv_buf) for (int i = 0; i < w->cv_w * w->cv_h; i++) w->cv_buf[i] = 0x0B101E;
     }
+    if (w->mode == 6) web_free();
     if (w->cv_buf) {
         int ay = cy + 39, ah = ch - 39; if (ah < 0) ah = 0;
         int cpw = cw < w->cv_w ? cw : w->cv_w, cph = ah < w->cv_h ? ah : w->cv_h;
@@ -689,6 +706,8 @@ static int smaker_compile(const char *src, char *err, int em) {
         else if (s_eq(kw, "editor")) c_em(OP_EDITOR, 0, 0);
         else if (s_eq(kw, "canvas")) c_em(OP_CANVAS, 0, 0);
         else if (s_eq(kw, "scicalc")) c_em(OP_SCICALC, 0, 0);
+        else if (s_eq(kw, "filemgr")) c_em(OP_FILEMGR, 0, 0);
+        else if (s_eq(kw, "filemgr")) c_em(OP_FILEMGR, 0, 0);
         else if (s_eq(kw, "frame")) c_em(OP_FRAME, 0, 0);
         else if (s_eq(kw, "sleep")) { c_expr(); c_em(OP_SLEEP, 0, 0); }
         else if (s_eq(kw, "exit")) c_em(OP_EXIT, 0, 0);
@@ -795,6 +814,9 @@ static void smk_tick_win(int id) {
     }
     if (w->mode == 2) { if (w->cv_need) { paint_draw(id); int cx,cy,cw,ch; wm_client(w,&cx,&cy,&cw,&ch); gfx_blit_rect(cx,cy,cw,ch); } return; }
     if (w->mode == 3) { if (w->calc_need) { calc_draw(id); int cx,cy,cw,ch; wm_client(w,&cx,&cy,&cw,&ch); gfx_blit_rect(cx,cy,cw,ch); } return; }
+    if (w->mode == 5) { if (fm_need) { fm_draw(id); int cx,cy,cw,ch; wm_client(w,&cx,&cy,&cw,&ch); gfx_blit_rect(cx,cy,cw,ch); } return; }
+    if (w->mode == 6) { if (wb_need) { web_draw(id); int cx,cy,cw,ch; wm_client(w,&cx,&cy,&cw,&ch); gfx_blit_rect(cx,cy,cw,ch); } return; }
+    if (w->mode == 5) { if (fm_need) { fm_draw(id); int cx,cy,cw,ch; wm_client(w,&cx,&cy,&cw,&ch); gfx_blit_rect(cx,cy,cw,ch); } return; }
     if (w->sleep_until && timer_ms() < w->sleep_until) return;
     w->sleep_until = 0;
     int cx, cy, cw, ch; wm_client(w, &cx, &cy, &cw, &ch);
@@ -859,6 +881,7 @@ static void smk_tick_win(int id) {
             case OP_EDITOR: w->mode=1; w->ed_need=1; return;
             case OP_CANVAS: w->mode=2; w->cv_need=1; paint_draw(id); gfx_blit_rect(cx,cy,cw,ch); return;
             case OP_SCICALC: w->mode=3; w->calc_need=1; calc_draw(id); gfx_blit_rect(cx,cy,cw,ch); return;
+            case OP_FILEMGR: w->mode=5; fm_open(id); fm_draw(id); gfx_blit_rect(cx,cy,cw,ch); return;
             case OP_SSET: s_copy(w->svars[ins.aux&7], w->strs+ins.arg, 256); break;
             case OP_FS_R: if(f32_mounted){ f32_meta_t m; if(f32_find(f32_cwd,w->strs+ins.arg,&m)){ uint32_t g=0; uint8_t *d=f32_read_alloc(f32_entry_clus(m.raw),rd32(m.raw+28),&g); if(d){ s_copy(w->svars[ins.aux&7],(char*)d,256); kfree(d); } } } break;
             case OP_FS_W: if(f32_mounted && !sys_is_bin_dir(f32_cwd)){ f32_write_stream(w->strs+ins.arg,(uint8_t*)w->svars[ins.aux&7],(uint32_t)s_len(w->svars[ins.aux&7]),0); } break;
@@ -996,6 +1019,9 @@ static int wm_mouse_dispatch(int mx, int my, int ld, int press, int rel, int dz)
             }
             w->cv_lx = px; w->cv_ly = py; w->cv_last = 1; w->cv_need = 1;
         } else if (rel || !ld) w->cv_last = 0;
+    } else if (w->mode == 5) { fm_mouse(hit, mx, my, press, dz);
+    } else if (w->mode == 5) { fm_mouse(hit, mx, my, press, dz);
+    } else if (w->mode == 6) { web_mouse(hit, mx, my, press, dz);
     } else if (w->mode == 3 && press && my >= cy + 96) {
         int pw = cw - 24, bw = (pw - 18) / 4, bh = (ch - 126) / 7; if (bh < 32) bh = 32;
         int col = (mx - (cx + 12)) / (bw + 6), row = (my - (cy + 96)) / (bh + 4);
@@ -1016,6 +1042,9 @@ static void wm_key_dispatch(uint16_t k) {
     if (focused_win < 0 || !wins[focused_win].active || wins[focused_win].min) return;
     smk_win_t *w = &wins[focused_win];
     if (w->mode == 1) { ed_key(focused_win, k); return; }
+    if (w->mode == 5) { fm_key(focused_win, k); return; }
+    if (w->mode == 6) { web_key(focused_win, k); return; }
+    if (w->mode == 5) { fm_key(focused_win, k); return; }
     if (w->mode == 3) {
         if (k == '\n' || k == '\r' || k == '=') calc_press(w, "=");
         else if (k == '\b') calc_press(w, "<-");
@@ -1057,7 +1086,20 @@ static int cmd_smk_run(const char *name) {
     if (!ok && sys_home_sasy_clus) ok = f32_find(sys_home_sasy_clus, name, &m);
     if (!ok) return 0;
     uint32_t bl = 0; uint8_t *bin = f32_read_alloc(f32_entry_clus(m.raw), rd32(m.raw + 28), &bl); if (!bin) return 0;
-    int ran = wm_load_bin(bin, bl, name); kfree(bin);
+    int ran = 0;
+    if (bl >= 4 && memcmp(bin, "SMK1", 4) == 0) {
+        ran = wm_load_bin(bin, bl, name);
+    } else {
+        /* Pure flat x86_64 machine code generated by FASM */
+        typedef int64_t (*x86_fn)(void);
+        x86_fn code = (x86_fn)(uintptr_t)bin;
+        t_puts("Executing x86_64 native binary: ", C_DIM); t_ln(name, C_ACCENT);
+        int64_t ret = code();
+        char rb[24]; i64_to_str(ret, rb);
+        t_puts("Program returned RAX = ", C_OK); t_ln(rb, C_TEXT);
+        ran = 1;
+    }
+    kfree(bin);
     return ran;
 }
 
@@ -1071,4 +1113,6 @@ static void apps_compile_seed(const char *name, const char *src) {
     f32_write_in(sys_bin_clus, name, bin, tot); kfree(bin);
 }
 
+#include "filemgr.h"
+#include "filemgr.h"
 #endif

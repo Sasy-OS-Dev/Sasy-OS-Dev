@@ -25,6 +25,7 @@ static int s_starts(const char *s, const char *p) { while(*p){ if(*s!=*p) return
 static void s_copy(char *d, const char *s, size_t m) { if(!m) return; size_t i=0; while(s[i]&&i+1<m){ d[i]=s[i]; i++; } d[i]=0; }
 static void s_cat(char *d, const char *s, size_t m) { size_t l=s_len(d),i=0; while(s[i]&&l+i+1<m){ d[l+i]=s[i]; i++; } d[l+i]=0; }
 static void u64_str(uint64_t v, char *b) { char t[24]; int i=0,j=0; if(!v){b[0]='0';b[1]=0;return;} while(v){t[i++]=(char)('0'+v%10);v/=10;} while(i) b[j++]=t[--i]; b[j]=0; }
+static inline void i64_to_str(int64_t v, char *b) { if (v < 0) { *b++ = '-'; v = -v; } u64_str((uint64_t)v, b); }
 static void u8_2d(uint8_t v, char *b) { b[0]=(char)('0'+v/10); b[1]=(char)('0'+v%10); b[2]=0; }
 static void hex2(uint8_t v, char *b) { static const char h[]="0123456789ABCDEF"; b[0]=h[v>>4]; b[1]=h[v&15]; b[2]=0; }
 static void hex64(uint64_t v, char *b) { static const char h[]="0123456789ABCDEF"; b[0]='0'; b[1]='x'; for(int i=0;i<16;i++) b[2+i]=h[(v>>(60-i*4))&15]; b[18]=0; }
@@ -253,6 +254,18 @@ static void draw_cur(int r, int c, int vis) {
     render_cell(r,c,0); if(vis) gfx_fill_rounded_rect(G.back,tx+c*CW,ty+r*CH+2,3,CH-4,1,C_ACCENT,255);
     gfx_blit_rect(tx+c*CW,ty+r*CH,CW,CH);
 }
+static int sb_drag = 0, sb_hov = 0;
+static void draw_term_sb(int blit) {
+    if (sb_cnt <= 0) return;
+    int sbx = ww - 11, sby = hdr_h + 6, sbw = 6, sbh = wh - hdr_h - ftr_h - 12;
+    if (wm_rect_covered(sbx, sby, sbw, sbh)) return;
+    gfx_restore_rect(sbx - 1, sby, sbw + 2, sbh);
+    gfx_fill_rounded_rect(G.back, sbx, sby, sbw, sbh, 3, 0x111A2E, 210);
+    int tot = sb_cnt + trows, th = (sbh * trows) / tot; if (th < 22) th = 22; if (th > sbh) th = sbh;
+    int tys = sby + ((sbh - th) * (sb_cnt - sb_off)) / sb_cnt;
+    gfx_fill_rounded_rect(G.back, sbx, tys, sbw, th, 3, (sb_drag || sb_hov) ? C_ACCENT : C_DIM, (sb_drag || sb_hov) ? 245 : 175);
+    if (blit) gfx_blit_rect(sbx - 1, sby, sbw + 2, sbh);
+}
 static void redraw_term(int blit) {
     for(int r=0;r<trows;r++) for(int c=0;c<tcols;c++) render_cell(r,c,0);
     if(!blit) return;
@@ -261,7 +274,8 @@ static void redraw_term(int blit) {
             if(!wm_rect_covered(tx,ry,tcols*CW,CH)) gfx_blit_rect(tx,ry,tcols*CW,CH);
             else for(int c=0;c<tcols;c++){ int rx=tx+c*CW; if(!wm_rect_covered(rx,ry,CW,CH)) gfx_blit_rect(rx,ry,CW,CH); }
         }
-    } else gfx_blit_rect(tx,ty,tcols*CW,trows*CH);
+    draw_term_sb(0);
+    } else { gfx_blit_rect(tx,ty,tcols*CW,trows*CH); draw_term_sb(1); }
 }
 static void redraw_rows(int r0, int r1) {
     if(r0>r1){int t=r0;r0=r1;r1=t;} if(r0<0) r0=0; if(r1>=trows) r1=trows-1;
@@ -356,6 +370,7 @@ static void term_scroll(void) {
     for(int r=0;r<trows-1;r++) memcpy(grid[r],grid[r+1],sizeof(cell_t)*(size_t)tcols);
     for(int c=0;c<tcols;c++){ grid[trows-1][c].ch=' '; grid[trows-1][c].fg=C_TEXT; }
     if(pr>0) pr--; cr=trows-1; if(sb_off==0) redraw_term(1);
+    else draw_term_sb(1);
 }
 static void term_clear(void) {
     sel_on=0; sel_drag=0; sb_off=0;
@@ -381,7 +396,10 @@ static void print_banner(void) {
     t_ln("  ###   #####  ###     #  ",lerp_rgb(C_ACCENT,C_ACCENT2,150));
     t_ln("     #  #   #     #    #  ",lerp_rgb(C_ACCENT,C_ACCENT2,210));
     t_ln(" ####   #   # ####     #  ",C_ACCENT2); t_putc('\n',C_TEXT);
+    t_puts(" OS:    ",C_ACCENT2); t_ln("SASY 1.1.0",C_OK);
+    t_puts(" OS:    ",C_ACCENT2); t_ln("SASY 1.1.0",C_OK);
     t_puts(" CPU:   ",C_ACCENT2); t_ln(cpu_brand,C_TEXT);
+    t_puts(" OS:    ",C_ACCENT2); t_ln("SASY 1.1.0",C_OK);
     t_puts(" Video: ",C_ACCENT2); u64_str(G.width,b); t_puts(b,C_TEXT); t_puts("x",C_DIM); u64_str(G.height,b2); t_puts(b2,C_TEXT); t_puts(" @ ",C_DIM); u64_str(G.bpp,b); t_puts(b,C_OK); t_ln("-bit",C_OK);
     t_puts(" RAM:   ",C_ACCENT2); u64_str(sys_usable_mb,b); t_puts(b,C_TEXT); t_puts(" MB usable / ",C_DIM); u64_str(sys_ram_mb,b2); t_puts(b2,C_TEXT); t_ln(" MB total",C_DIM);
     t_puts(" Disk:  ",C_ACCENT2); t_puts(f32_mounted?"FAT32-LFN":"no disk",f32_mounted?C_OK:C_WARN);
@@ -422,6 +440,12 @@ static const char *next_w(const char *s, char *o, size_t m) { s=skip_sp(s); size
 
 #include "smaker.h"
 #include "tls.h"
+#include "fasm.h"
+#include "secnet.h"
+#include "web.h"
+#include "down.h"
+#include "web.h"
+#include "down.h"
 
 static void ls_cb(const f32_meta_t *m, void *v) { (*(int*)v)++; t_puts(m->name,(m->raw[11]&0x10)?C_ACCENT:C_TEXT); t_puts((m->raw[11]&0x10)?"/   ":"   ",(m->raw[11]&0x10)?C_ACCENT2:C_DIM); }
 
@@ -567,8 +591,8 @@ static void cmd_exec(const char *raw) {
 
     if(s_eq(cmd,"help")){
         t_puts(" FS:   ",C_ACCENT2); t_ln("ls cd pwd mkdir touch write append cat rm cp mv stat df sync hexdump",C_TEXT);
-        t_puts(" Apps: ",C_ACCENT2); t_ln("edit smaker run paint monitor calc fg",C_TEXT);
-        t_puts(" Net:  ",C_ACCENT2); t_ln("ping dns http https ifconfig arp",C_TEXT);
+        t_puts(" Apps: ",C_ACCENT2); t_ln("edit sasyeditor fasm smaker run files paint monitor calc fg",C_TEXT);
+        t_puts(" Net:  ",C_ACCENT2); t_ln("ping dns http https web down headers cert portcheck portscan serve hash ifconfig arp",C_TEXT);
         t_puts(" Sys:  ",C_ACCENT2); t_ln("clear free usb exit reboot shutdown",C_TEXT);
     } else if(s_eq(cmd,"clear")||s_eq(cmd,"cls")) term_clear();
     else if(s_eq(cmd,"usb")) cmd_usb_info();
@@ -577,6 +601,7 @@ static void cmd_exec(const char *raw) {
         t_puts("Heap: ",C_ACCENT2); u64_str(used/1024,b); t_puts(b,C_TEXT); t_puts(" KB used / ",C_DIM); u64_str(fr/1024,b); t_puts(b,C_OK); t_ln(" KB free",C_DIM);
         t_puts("RAM:  ",C_ACCENT2); u64_str(sys_usable_mb,b); t_puts(b,C_TEXT); t_puts(" MB usable / ",C_DIM); u64_str(sys_ram_mb,b); t_puts(b,C_TEXT); t_ln(" MB total",C_DIM);
     } else if(s_eq(cmd,"edit")||s_eq(cmd,"sasyeditor")){ char f[64]; next_w(args,f,64); smk_open_editor(f); }
+    else if(s_eq(cmd,"fasm")) cmd_fasm(args);
     else if(s_eq(cmd,"smaker")) cmd_smaker_compile(args);
     else if(s_eq(cmd,"run")){ char f[64]; next_w(args,f,64); if(!cmd_smk_run(f)) t_ln("App not found.",C_ERR); }
     else if(s_eq(cmd,"fg")){ if(z_cnt>0) wm_restore(z_ord[z_cnt-1]); }
@@ -592,6 +617,16 @@ static void cmd_exec(const char *raw) {
     else if(s_eq(cmd,"dns")){ char h[64],ips[20]; next_w(args,h,64); uint32_t res=0; if(net_ready&&net_dns_query(h,&res)){ ip_str(res,ips); t_ln(ips,C_OK); } else t_ln("DNS failed.",C_ERR); }
     else if(s_eq(cmd,"ping")){ char h[64]; next_w(args,h,64); cmd_ping(h); }
     else if(s_eq(cmd,"https")) cmd_https(args);
+    else if(s_eq(cmd,"hash")) cmd_hash(args);
+    else if(s_eq(cmd,"headers")) cmd_headers(args);
+    else if(s_eq(cmd,"portcheck")) cmd_portcheck(args);
+    else if(s_eq(cmd,"portscan")) cmd_portscan(args);
+    else if(s_eq(cmd,"cert")) cmd_cert(args);
+    else if(s_eq(cmd,"serve")) cmd_serve(args);
+    else if(s_eq(cmd,"web")) cmd_web(args);
+    else if(s_eq(cmd,"down")) cmd_down(args);
+    else if(s_eq(cmd,"web")) cmd_web(args);
+    else if(s_eq(cmd,"down")) cmd_down(args);
     else if(s_eq(cmd,"http")){
         char h[64],pa[64]; const char *rr=next_w(args,h,64); if(!*h){ t_ln("Usage: http <host> [path]",C_ERR); return; }
         next_w(rr,pa,64); if(!*pa) s_copy(pa,"/",64);
@@ -701,6 +736,25 @@ static void handle_mouse(void) {
     } else if(press&&oc){ int h=tz_min/60; char b[8]; utc_buf[0]=0; s_cat(utc_buf,tz_min>=0?"+":"-",16); if(h<0) h=-h; u64_str((uint64_t)h,b); s_cat(utc_buf,b,16); utc_len=(int)s_len(utc_buf); utc_open=1; draw_header(1); utc_render(); }
     else if(press&&op){ dd_build(); dd_open=1; draw_header(1); dd_render(); }
     else {
+        int sbx = ww - 16, sby = hdr_h + 6, sbh = wh - hdr_h - ftr_h - 12;
+        int ov_sb = (sb_cnt > 0 && mx >= sbx && my >= sby && my < sby + sbh);
+        if (sb_drag && ld) {
+            int tot = sb_cnt + trows, th = (sbh * trows) / tot; if (th < 22) th = 22;
+            int sp = sbh - th; if (sp < 1) sp = 1;
+            int pos = my - sby - th / 2; if (pos < 0) pos = 0; if (pos > sp) pos = sp;
+            int ns = sb_cnt - (pos * sb_cnt) / sp;
+            if (ns != sb_off) { sb_off = ns; redraw_term(1); draw_footer(1); }
+            gfx_cursor_update(mx, my, CURSOR_HAND); return;
+        }
+        if (rel && sb_drag) { sb_drag = 0; draw_term_sb(1); }
+        if (ov_sb != sb_hov) { sb_hov = ov_sb; draw_term_sb(1); }
+        if (press && ov_sb) {
+            sb_drag = 1; int tot = sb_cnt + trows, th = (sbh * trows) / tot; if (th < 22) th = 22;
+            int sp = sbh - th; if (sp < 1) sp = 1;
+            int pos = my - sby - th / 2; if (pos < 0) pos = 0; if (pos > sp) pos = sp;
+            sb_off = sb_cnt - (pos * sb_cnt) / sp;
+            redraw_term(1); draw_footer(1); gfx_cursor_update(mx, my, CURSOR_HAND); return;
+        }
         if(dz&&in_rect(mx,my,tx,ty,tcols*CW,trows*CH)) sb_scroll_by(dz<0?3:-3);
         int ov_t=in_rect(mx,my,tx,ty,tcols*CW,trows*CH), r=(my-ty)/CH, c=(mx-tx)/CW;
         if(r<0) r=0; if(c<0) c=0; if(r>=trows) r=trows-1; if(c>=tcols) c=tcols-1;
@@ -766,6 +820,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *stbl) {
     int sys_port=f32_mounted?ahci_active_port:-1;
     net_init(); xhci_init(); if(usb_mouse_present) cursor_enabled=1;
     if(f32_mounted){ sysfs_init_dirs(); apps_compile_seed("paint",app_paint_sm); apps_compile_seed("monitor",app_monitor_sm); apps_compile_seed("calc",app_calc_sm); ahci_flush(); }
+        apps_compile_seed("files",app_files_sm);
+        apps_compile_seed("files",app_files_sm);
     ext_init(sys_port);
     smk_scan_apps();
 
@@ -779,6 +835,8 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE img, EFI_SYSTEM_TABLE *stbl) {
         xhci_poll();
         if(mouse_dirty) handle_mouse();
         smk_tick_all();
+        srv_tick();
+        srv_tick();
         uint16_t k=0; int hk=0;
         while(kbd_pop(&k)){
             hk=1;

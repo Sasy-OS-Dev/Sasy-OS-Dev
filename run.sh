@@ -35,7 +35,7 @@ exec qemu-system-x86_64 \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive format=raw,file=fat:rw:esp \
     "${DISK_ARGS[@]}" \
-    -netdev user,id=net0 -device e1000,netdev=net0 \
+    -netdev user,id=net0,hostfwd=tcp::8080-:8080 -device e1000,netdev=net0 \
     -device qemu-xhci,id=xhci \
     -device usb-kbd,bus=xhci.0 \
     -device usb-mouse,bus=xhci.0 \

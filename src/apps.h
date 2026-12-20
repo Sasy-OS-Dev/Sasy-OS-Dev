@@ -37,3 +37,6 @@ static const char app_calc_sm[] =
     "scicalc\n";
 
 #endif
+static const char app_files_sm[] =
+    "window \"Files\" 940 520\n"
+    "filemgr\n";
